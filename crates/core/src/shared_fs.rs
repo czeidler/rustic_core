@@ -68,6 +68,27 @@ pub fn save_blobs<S: Open + IndexedTree>(
     size: u64,
     summary: &mut SnapshotSummary,
 ) -> RusticResult<Vec<DataId>> {
+    save_blobs_with(repo, data, size, summary, |_, _| Ok(()))
+}
+
+/// Saves the given data as chunked data blobs, calling `on_chunk` for every chunk.
+///
+/// This is like [`save_blobs`], but additionally gives the caller access to each
+/// chunk (keyed by its [`DataId`]) as it is produced. This can be used to fill a
+/// local cache from the chunks which are written to the repository, avoiding a
+/// later download of the just-uploaded data.
+///
+/// # Errors
+///
+/// * If the data could not be read or written to the repository.
+/// * If `on_chunk` returns an error.
+pub fn save_blobs_with<S: Open + IndexedTree>(
+    repo: &Repository<S>,
+    data: impl Read + Send,
+    size: u64,
+    summary: &mut SnapshotSummary,
+    mut on_chunk: impl FnMut(&DataId, &[u8]) -> RusticResult<()>,
+) -> RusticResult<Vec<DataId>> {
     let size_hint = usize::try_from(size).map_err(|err| {
         RusticError::with_source(
             ErrorKind::Internal,
@@ -95,6 +116,7 @@ pub fn save_blobs<S: Open + IndexedTree>(
     for chunk in chunks {
         let chunk = chunk?;
         let id = DataId::from(hash(&chunk));
+        on_chunk(&id, &chunk)?;
         if !repo.index().has_data(&id) {
             packer.add(chunk.into(), BlobId::from(*id))?;
         }
